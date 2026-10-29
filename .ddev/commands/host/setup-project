@@ -45,7 +45,7 @@ escape_sql() {
     printf '%s' "$1" | sed "s/'/''/g"
 }
 
-# Load the curated language menu (code|title|locale|flag|hreflang per line)
+# Load the curated language menu (code|title|locale|flag|hreflang|notfound_title per line)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LANGUAGES_CONF="${SCRIPT_DIR}/languages.conf"
 LANG_OPTIONS=()
@@ -150,7 +150,7 @@ fi
 echo ""
 echo "  Available languages (first pick = default/main language):"
 for i in "${!LANG_OPTIONS[@]}"; do
-    IFS='|' read -r _code _title _locale _flag _hreflang <<< "${LANG_OPTIONS[$i]}"
+    IFS='|' read -r _code _title _locale _flag _hreflang _nf_title <<< "${LANG_OPTIONS[$i]}"
     printf "    %2d) %s\n" "$((i + 1))" "$_title"
 done
 CUSTOM_CHOICE_NUM=$((${#LANG_OPTIONS[@]} + 1))
@@ -188,6 +188,8 @@ for choice in "${RAW_LANG_CHOICES[@]}"; do
         read -rp "    Locale (e.g. nl_NL.utf8): " CUSTOM_LOCALE
         read -rp "    Flag code [Resources/Public/Icons/Flags in typo3/cms-core] (e.g. nl): " CUSTOM_FLAG
         read -rp "    hreflang [defaults to code] (e.g. nl): " CUSTOM_HREFLANG
+        read -rp "    404 page title, used if this is the default language [Page not found] (e.g. Pagina niet gevonden): " CUSTOM_NF_TITLE
+        CUSTOM_NF_TITLE="${CUSTOM_NF_TITLE:-Page not found}"
         echo ""
 
         if [ -z "$CUSTOM_TITLE" ] || [ -z "$CUSTOM_CODE" ] || [ -z "$CUSTOM_LOCALE" ]; then
@@ -196,7 +198,7 @@ for choice in "${RAW_LANG_CHOICES[@]}"; do
         fi
         CUSTOM_FLAG="${CUSTOM_FLAG:-$CUSTOM_CODE}"
         CUSTOM_HREFLANG="${CUSTOM_HREFLANG:-$CUSTOM_CODE}"
-        LANG_ENTRY="${CUSTOM_CODE}|${CUSTOM_TITLE}|${CUSTOM_LOCALE}|${CUSTOM_FLAG}|${CUSTOM_HREFLANG}"
+        LANG_ENTRY="${CUSTOM_CODE}|${CUSTOM_TITLE}|${CUSTOM_LOCALE}|${CUSTOM_FLAG}|${CUSTOM_HREFLANG}|${CUSTOM_NF_TITLE}"
     else
         echo ""
         echo "  ✗ Invalid language selection: '${choice}'"
@@ -220,15 +222,22 @@ if [ "${#SELECTED_LANGUAGES[@]}" -eq 0 ]; then
     exit 1
 fi
 
-# Build the config.yaml "languages:" block and a one-line summary for display
+# Build the config.yaml "languages:" block, a one-line summary for display,
+# the LANG/availableLocales list (language packs) and the default language's
+# 404 page title
 LANG_SUMMARY=""
 LANGUAGES_YAML="languages:"$'\n'
+AVAILABLE_LOCALES=()
 for i in "${!SELECTED_LANGUAGES[@]}"; do
-    IFS='|' read -r lang_code lang_title lang_locale lang_flag lang_hreflang <<< "${SELECTED_LANGUAGES[$i]}"
+    IFS='|' read -r lang_code lang_title lang_locale lang_flag lang_hreflang lang_nf_title <<< "${SELECTED_LANGUAGES[$i]}"
+
+    # English is built into TYPO3 and has no language pack
+    [ "$lang_code" != "en" ] && AVAILABLE_LOCALES+=("$lang_code")
 
     if [ "$i" -eq 0 ]; then
         lang_base="/"
         LANG_SUMMARY="${lang_title} (default)"
+        NOTFOUND_TITLE="${lang_nf_title:-Page not found}"
     else
         lang_base="/${lang_code}/"
         LANG_SUMMARY="${LANG_SUMMARY}, ${lang_title}"
@@ -258,6 +267,7 @@ echo "  Site title : ${SITE_TITLE}"
 echo "  URL        : ${DDEV_URL}"
 echo "  Composer   : ${COMPOSER_NAME}"
 echo "  Languages  : ${LANG_SUMMARY}"
+echo "  404 page   : ${NOTFOUND_TITLE}"
 echo "  Timezone   : ${PHP_TIMEZONE}"
 echo "  Username   : ${ADMIN_USER}"
 echo "  Email      : ${ADMIN_EMAIL}"
@@ -439,17 +449,33 @@ if [ "$SKIP_TYPO3_SETUP" = false ]; then
     ADMIN_UID="${ADMIN_UID:-1}"
 
     SITE_TITLE_SQL=$(escape_sql "$SITE_TITLE")
+    # Generate the 404 page slug from its title with TYPO3's own slug
+    # normalizer, so it matches what the backend would generate
+    # (e.g. "Stranica nije pronađena" -> "stranica-nije-pronadena")
+    NOTFOUND_SLUG=$(ddev exec php << PHP | tr -d '[:space:]'
+<?php
+require '/var/www/html/vendor/autoload.php';
+\$normalizer = new \\TYPO3\\CMS\\Core\\Slug\\SlugNormalizer(
+    new \\TYPO3\\CMS\\Core\\Charset\\CharsetConverter(new \\TYPO3\\CMS\\Core\\Charset\\CharsetProvider())
+);
+echo \$normalizer->normalize(base64_decode('$(printf '%s' "$NOTFOUND_TITLE" | base64 -w0)'));
+PHP
+)
+    NOTFOUND_SLUG="${NOTFOUND_SLUG:-page-not-found}"
 
-    cat <<SQL | ddev exec bash -c "mysql -uroot -proot db"
+    NOTFOUND_TITLE_SQL=$(escape_sql "$NOTFOUND_TITLE")
+    NOTFOUND_SLUG_SQL=$(escape_sql "$NOTFOUND_SLUG")
+
+    cat <<SQL | ddev exec bash -c "mysql -uroot -proot --default-character-set=utf8mb4 db"
 INSERT INTO pages (pid, tstamp, crdate, title, slug, doktype, is_siteroot, hidden, nav_hide, perms_userid, perms_user, perms_group, perms_everybody, sorting)
 VALUES (0, UNIX_TIMESTAMP(), UNIX_TIMESTAMP(), '${SITE_TITLE_SQL}', '/', 1, 1, 0, 0, ${ADMIN_UID}, 31, 27, 1, 256);
 
 INSERT INTO pages (pid, tstamp, crdate, title, slug, doktype, is_siteroot, hidden, nav_hide, perms_userid, perms_user, perms_group, perms_everybody, sorting)
-VALUES (1, UNIX_TIMESTAMP(), UNIX_TIMESTAMP(), 'Seite nicht gefunden', '/seite-nicht-gefunden', 1, 0, 0, 1, ${ADMIN_UID}, 31, 27, 1, 256);
+VALUES (1, UNIX_TIMESTAMP(), UNIX_TIMESTAMP(), '${NOTFOUND_TITLE_SQL}', '/${NOTFOUND_SLUG_SQL}', 1, 0, 0, 1, ${ADMIN_UID}, 31, 27, 1, 256);
 SQL
 
     echo "    uid=1 → root page ('${SITE_TITLE}'), marked as site root"
-    echo "    uid=2 → 'Seite nicht gefunden' (active, hidden in menu — used by config.yaml's 404 errorHandling)"
+    echo "    uid=2 → '${NOTFOUND_TITLE}' (/${NOTFOUND_SLUG}, active, hidden in menu — used by config.yaml's 404 errorHandling)"
 fi
 echo ""
 
@@ -467,6 +493,18 @@ echo ""
 echo "==>       Setting PHP timezone..."
 ddev exec vendor/bin/typo3 configuration:set SYS/phpTimeZone "${PHP_TIMEZONE}"
 echo "    SYS/phpTimeZone → ${PHP_TIMEZONE}"
+echo ""
+
+echo "==>       Setting available locales and fetching language packs..."
+if [ "${#AVAILABLE_LOCALES[@]}" -gt 0 ]; then
+    LOCALES_JSON="[$(printf '"%s",' "${AVAILABLE_LOCALES[@]}" | sed 's/,$//')]"
+    ddev exec vendor/bin/typo3 configuration:set LANG/availableLocales "${LOCALES_JSON}" --json
+    echo "    LANG/availableLocales → ${LOCALES_JSON}"
+    ddev exec vendor/bin/typo3 language:update --no-progress "${AVAILABLE_LOCALES[@]}" \
+        || echo "    (language pack download reported an issue — non-fatal, run 'ddev exec vendor/bin/typo3 language:update' later)"
+else
+    echo "    Skipped — only English selected, which is built into TYPO3."
+fi
 echo ""
 
 # ── Step 8: Build sitepackage styles (only when SCSS sources are present) ────
@@ -516,7 +554,7 @@ echo "       git add -A"
 echo "       git commit -m 'Initial commit'"
 echo ""
 echo "  2. Log into TYPO3 backend — the root page (uid=1, site root) and the"
-echo "     'Seite nicht gefunden' page (uid=2, used as the 404 page) are"
+echo "     '${NOTFOUND_TITLE}' page (uid=2, used as the 404 page) are"
 echo "     already in place, ready to fill with content"
 echo ""
 echo "  3. Customize packages/t3wtk-sitepackage/ to your needs,"

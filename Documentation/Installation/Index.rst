@@ -67,14 +67,19 @@ The command prompts for:
      - TYPO3 admin account
    * - Languages
      - ``Deutsch`` (menu from :file:`languages.conf`)
-     - ``config/sites/…/config.yaml`` ``languages:`` block
+     - ``config/sites/…/config.yaml`` ``languages:`` block,
+       ``LANG/availableLocales`` in :file:`config/system/settings.php`
 
 Pick one or more languages, comma-separated (e.g. ``1,2,4``), or ``Other``
-to enter a custom one (title, ISO 639-1 code, locale, flag, hreflang) on
-the spot. The **first** language picked becomes the default
+to enter a custom one (title, ISO 639-1 code, locale, flag, hreflang,
+404 page title) on the spot. The **first** language picked becomes the default
 (``languageId: 0``, served at ``/``); every other one gets its own
 ``languageId``, is served at ``/<code>/``, and falls back to the default
-language for untranslated pages. Edit
+language for untranslated pages. Every picked language except English is
+added to ``LANG/availableLocales`` and its TYPO3 language pack is
+downloaded (``language:update``). The 404 page is created in the default
+language (e.g. "Stranica nije pronađena" at ``/stranica-nije-pronadena``
+for Hrvatski; the slug is generated from the title). Edit
 :file:`.ddev/commands/host/languages.conf` to change the menu itself.
 
 Then does the following in order:
@@ -96,7 +101,7 @@ Then does the following in order:
    * - 5
      - ``composer update connetation/t3wtk-sitepackage`` — rewires vendor symlink to :file:`packages/t3wtk-sitepackage/`
    * - 6
-     - ``typo3 setup`` — creates DB schema and admin user, then ``extension:setup`` + ``cache:flush``
+     - ``typo3 setup`` — creates DB schema, admin user, root page and 404 page, then ``extension:setup`` + ``cache:flush``, sets ``LANG/availableLocales`` and downloads language packs
    * - 7
      - Builds sitepackage CSS (``npm install && npm run build``) — skipped if installed from dist archive
    * - 8
@@ -135,8 +140,9 @@ two pages for you — there is no manual root-page setup step:
 
 - **uid 1** — the root page, titled with the project name you entered
   during setup, marked as site root (``is_siteroot``)
-- **uid 2** — "Seite nicht gefunden" ("Page not found"), active but
-  hidden from menus, wired up as the 404 page via
+- **uid 2** — the 404 page, titled in the default language ("Seite nicht
+  gefunden" for Deutsch, "Page not found" for English, …, see
+  :file:`languages.conf`), active but hidden from menus, wired up as the 404 page via
   :file:`config/sites/sitepackage/config.yaml`'s ``errorHandling``
 
 Log into the TYPO3 backend and both pages are already there, ready to
