@@ -35,6 +35,13 @@ TYPO3 14 Project Template
    ``composer create-project <vendor>/<project> my-project``, the same
    distribution model as ``typo3/cms-base-distribution``.
 
+.. tip::
+
+   **Want to explore first?** Visit the live demo at
+   https://demosite.connetation.at or install
+   ``connetation/t3wtk-demosite``, which creates a complete demo page tree
+   with sample content and six color themes.
+
 A TYPO3 14 LTS project template built on
 `Connetation <https://connetation.at>`__ base packages (``connetation/t3wtk-base``,
 ``connetation/t3wtk-elements``, ``connetation/t3wtk-sitepackage``). Run ``ddev setup-project`` and

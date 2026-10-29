@@ -2,6 +2,8 @@
 
 A TYPO3 14 LTS project template built on [Connetation](https://connetation.at) base packages (`connetation/t3wtk-base`, `connetation/t3wtk-elements`, `connetation/t3wtk-sitepackage`).
 
+**Want to explore first?** Visit the live demo at https://demosite.connetation.at or install `connetation/t3wtk-demosite`.
+
 ## Stack
 
 - TYPO3 14 LTS
