@@ -67,12 +67,12 @@ There's no need to manually edit `.ddev/config.yaml` or `composer.json` —
 `ddev setup-project` (step 2) prompts for the project name/subdomain and
 renames things for you.
 
-> **Watch out for name collisions:** this repo's `.ddev/config.yaml` ships with
-> a fixed default project name. If you've already used this template before
-> and still have that other project registered under the same name, DDEV
-> will error when it tries to start/rename this checkout. Run `ddev list` to
-> check for a clash, then `ddev stop <old-name>` (or `ddev delete <old-name>`
-> to remove it entirely) before continuing.
+> **Name collisions are handled for you:** the default DDEV subdomain is
+> derived from the directory you cloned into (e.g. `my-project.com`). If that
+> name is already used by another DDEV project (e.g. you cloned the template
+> twice into folders with the same name), `setup-project` suggests the next
+> free one (`my-project.com-2`, …) and refuses a subdomain that clashes with
+> another project.
 
 ### 2. Run setup (once)
 
@@ -87,8 +87,8 @@ The command prompts for:
 
 | Prompt | Default | Saved to |
 |--------|---------|----------|
-| Project name | Derived from DDEV name | `config/sites/…/config.yaml` websiteTitle + TYPO3 site name |
-| DDEV subdomain | Current `name:` in `.ddev/config.yaml` | `.ddev/config.yaml`, DDEV restart if changed |
+| DDEV subdomain | Directory name (next free one if taken) | `.ddev/config.yaml` — normalized to a valid hostname (`My Project` → `my-project`) |
+| Project name | Derived from the DDEV subdomain | `config/sites/…/config.yaml` websiteTitle + TYPO3 site name |
 | Admin username | `admin` | TYPO3 admin account |
 | Admin password | `Admin1234!` | TYPO3 admin account |
 | Admin email | `admin@example.com` | TYPO3 admin account |

@@ -16,7 +16,9 @@ web_environment:
 corepack_enable: false
 
 hooks:
+  # Guarded with 'if [ -f … ]' so 'ddev start' also works on a fresh clone,
+  # before 'ddev setup-project' has run composer install
   post-start:
-    - exec: "cd /var/www/html/vendor/connetation/t3wtk-base && npm install && npm run build"
-    - exec: "cd /var/www/html/vendor/connetation/t3wtk-elements && npm install && npm run build"
+    - exec: "if [ -f /var/www/html/vendor/connetation/t3wtk-base/package.json ]; then cd /var/www/html/vendor/connetation/t3wtk-base && npm install && npm run build; fi"
+    - exec: "if [ -f /var/www/html/vendor/connetation/t3wtk-elements/package.json ]; then cd /var/www/html/vendor/connetation/t3wtk-elements && npm install && npm run build; fi"
     - exec: "if [ -f /var/www/html/packages/t3wtk-sitepackage/package.json ]; then cd /var/www/html/packages/t3wtk-sitepackage && npm install && npm run build; fi"

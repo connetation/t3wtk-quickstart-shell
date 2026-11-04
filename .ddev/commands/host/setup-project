@@ -24,11 +24,91 @@
 
 set -euo pipefail
 
-DDEV_CONFIG="$(pwd)/.ddev/config.yaml"
-CURRENT_DDEV_NAME=$(grep "^name:" "$DDEV_CONFIG" | awk '{print $2}')
+PROJECT_ROOT="${DDEV_APPROOT:-$(pwd)}"
+DDEV_CONFIG="${PROJECT_ROOT}/.ddev/config.yaml"
+CURRENT_DDEV_NAME=$(grep "^name:" "$DDEV_CONFIG" | awk '{print $2}' | tr -d "\"'")
 
-# Derive a readable default site title from the DDEV project name
-DEFAULT_SITE_TITLE=$(echo "$CURRENT_DDEV_NAME" | sed 's/[-_]/ /g' | awk '{for(i=1;i<=NF;i++) $i=toupper(substr($i,1,1)) substr($i,2); print}')
+# Normalize user input into a valid DDEV project name / subdomain:
+# lowercase, strips a pasted scheme, path or ".ddev.site" suffix, and replaces
+# anything that isn't a letter, digit, dot or dash
+# (e.g. "My Project" -> "my-project", "https://foo.ddev.site/" -> "foo")
+normalize_ddev_name() {
+    # Transliterate common German/Croatian/accented letters first (iconv's
+    # //TRANSLIT isn't reliable across hosts — it often just yields "?")
+    printf '%s' "$1" | sed -E '
+        s/ä|Ä/ae/g; s/ö|Ö/oe/g; s/ü|Ü/ue/g; s/ß/ss/g
+        s/č|Č|ć|Ć|ç|Ç/c/g; s/š|Š/s/g; s/ž|Ž/z/g; s/đ|Đ/d/g
+        s/á|à|â|Á|À|Â/a/g; s/é|è|ê|ë|É|È|Ê/e/g; s/í|ì|î|Í/i/g
+        s/ó|ò|ô|Ó|Ò|Ô/o/g; s/ú|ù|û|Ú|Ù|Û/u/g; s/ñ|Ñ/n/g' \
+    | tr '[:upper:]' '[:lower:]' | sed -E '
+        s#^[[:space:]]+##; s#[[:space:]]+$##
+        s#^[a-z]+://##; s#/.*$##; s#\.ddev\.site$##
+        s#[^a-z0-9.-]+#-#g; s#\.{2,}#.#g; s#-*\.-*#.#g
+        s#^[.-]+##; s#[.-]+$##'
+}
+
+# Print the project root DDEV has registered for a project name (empty if none)
+ddev_registered_approot() {
+    local list
+    for list in "${HOME}/.ddev/project_list.yaml" "${XDG_CONFIG_HOME:-${HOME}/.config}/ddev/project_list.yaml"; do
+        [ -f "$list" ] || continue
+        awk -v key="$1:" '
+            $0 == key            { found = 1; next }
+            found && /^[^ \t]/   { exit }
+            found && $1 == "approot:" {
+                sub(/^[ \t]*approot:[ \t]*/, ""); gsub(/^["\047]|["\047]$/, ""); print; exit
+            }' "$list"
+        return 0
+    done
+}
+
+# True if a DDEV project name is already used by a *different* checkout —
+# either registered in DDEV's project list or still owning Docker containers
+ddev_name_taken() {
+    local root
+    root="$(ddev_registered_approot "$1")"
+    if [ -n "$root" ]; then
+        [ "$root" != "$PROJECT_ROOT" ]
+        return
+    fi
+    if [ "$1" != "$CURRENT_DDEV_NAME" ] && command -v docker >/dev/null 2>&1 \
+        && [ -n "$(docker ps -aq --filter "name=^ddev-${1}-web$" 2>/dev/null)" ]; then
+        return 0
+    fi
+    return 1
+}
+
+# Pick a free default DDEV name: keep the current one if this checkout already
+# owns it, otherwise derive it from the directory name (what you cloned into)
+# and append -2, -3, … until it no longer clashes with another project
+if [ -n "$CURRENT_DDEV_NAME" ] && [ "$(ddev_registered_approot "$CURRENT_DDEV_NAME")" = "$PROJECT_ROOT" ]; then
+    DEFAULT_DDEV_NAME="$CURRENT_DDEV_NAME"
+else
+    DDEV_NAME_BASE="$(normalize_ddev_name "$(basename "$PROJECT_ROOT")")"
+    DDEV_NAME_BASE="${DDEV_NAME_BASE:-${CURRENT_DDEV_NAME:-typo3-project}}"
+    DEFAULT_DDEV_NAME="$DDEV_NAME_BASE"
+    suffix=2
+    while ddev_name_taken "$DEFAULT_DDEV_NAME"; do
+        DEFAULT_DDEV_NAME="${DDEV_NAME_BASE}-${suffix}"
+        suffix=$((suffix + 1))
+    done
+fi
+
+# Derive a readable default site title from a DDEV project name
+title_from_name() {
+    echo "$1" | sed 's/[-_]/ /g' | awk '{for(i=1;i<=NF;i++) $i=toupper(substr($i,1,1)) substr($i,2); print}'
+}
+
+# Base64-encode a value so it can be embedded in PHP/shell code run inside the
+# container without any quoting issues (apostrophes, $, backslashes, …)
+b64() {
+    printf '%s' "$1" | base64 | tr -d '\n'
+}
+
+# Quote a value as a single-quoted YAML scalar
+yaml_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
+}
 
 # Derive default vendor/package name from the current composer.json "name" field
 CURRENT_COMPOSER_NAME=$(grep -m1 '"name"' composer.json | sed -E 's/.*"name": *"([^"]*)".*/\1/')
@@ -76,11 +156,28 @@ echo "    pushed/backed up elsewhere before continuing."
 echo ""
 
 # ── Interactive prompts ───────────────────────────────────────────────────────
+while true; do
+    read -rp "  DDEV subdomain [${DEFAULT_DDEV_NAME}]: " RAW_DDEV_NAME
+    RAW_DDEV_NAME="${RAW_DDEV_NAME:-$DEFAULT_DDEV_NAME}"
+    INPUT_DDEV_NAME="$(normalize_ddev_name "$RAW_DDEV_NAME")"
+
+    if [ -z "$INPUT_DDEV_NAME" ]; then
+        echo "    ✗ '${RAW_DDEV_NAME}' is not a usable subdomain (use letters, digits, '-' and '.')."
+        continue
+    fi
+    if ddev_name_taken "$INPUT_DDEV_NAME"; then
+        TAKEN_ROOT="$(ddev_registered_approot "$INPUT_DDEV_NAME")"
+        echo "    ✗ '${INPUT_DDEV_NAME}' is already used by another DDEV project${TAKEN_ROOT:+ (${TAKEN_ROOT})}."
+        echo "      Pick a different subdomain, or remove the other one with 'ddev delete ${INPUT_DDEV_NAME}'."
+        continue
+    fi
+    [ "$INPUT_DDEV_NAME" != "$RAW_DDEV_NAME" ] && echo "    → using '${INPUT_DDEV_NAME}'"
+    break
+done
+
+DEFAULT_SITE_TITLE="$(title_from_name "$INPUT_DDEV_NAME")"
 read -rp "  Project name   [${DEFAULT_SITE_TITLE}]: " SITE_TITLE
 SITE_TITLE="${SITE_TITLE:-$DEFAULT_SITE_TITLE}"
-
-read -rp "  DDEV subdomain [${CURRENT_DDEV_NAME}]: " INPUT_DDEV_NAME
-INPUT_DDEV_NAME="${INPUT_DDEV_NAME:-$CURRENT_DDEV_NAME}"
 
 read -rp "  Vendor name    [${DEFAULT_VENDOR}]: " INPUT_VENDOR
 INPUT_VENDOR="${INPUT_VENDOR:-$DEFAULT_VENDOR}"
@@ -244,14 +341,14 @@ for i in "${!SELECTED_LANGUAGES[@]}"; do
     fi
 
     LANGUAGES_YAML+="  -"$'\n'
-    LANGUAGES_YAML+="    title: ${lang_title}"$'\n'
+    LANGUAGES_YAML+="    title: $(yaml_quote "$lang_title")"$'\n'
     LANGUAGES_YAML+="    enabled: true"$'\n'
     LANGUAGES_YAML+="    languageId: ${i}"$'\n'
     LANGUAGES_YAML+="    base: ${lang_base}"$'\n'
-    LANGUAGES_YAML+="    locale: ${lang_locale}"$'\n'
-    LANGUAGES_YAML+="    navigationTitle: ${lang_title}"$'\n'
-    LANGUAGES_YAML+="    flag: ${lang_flag}"$'\n'
-    LANGUAGES_YAML+="    hreflang: '${lang_hreflang}'"$'\n'
+    LANGUAGES_YAML+="    locale: $(yaml_quote "$lang_locale")"$'\n'
+    LANGUAGES_YAML+="    navigationTitle: $(yaml_quote "$lang_title")"$'\n'
+    LANGUAGES_YAML+="    flag: $(yaml_quote "$lang_flag")"$'\n'
+    LANGUAGES_YAML+="    hreflang: $(yaml_quote "$lang_hreflang")"$'\n'
     LANGUAGES_YAML+="    websiteTitle: ''"$'\n'
     if [ "$i" -gt 0 ]; then
         LANGUAGES_YAML+="    fallbackType: fallback"$'\n'
@@ -276,11 +373,26 @@ echo ""
 # ── Rename DDEV project if subdomain changed ──────────────────────────────────
 if [ "$INPUT_DDEV_NAME" != "$CURRENT_DDEV_NAME" ]; then
     echo "==> Renaming DDEV project '${CURRENT_DDEV_NAME}' → '${INPUT_DDEV_NAME}'..."
-    awk -v name="$INPUT_DDEV_NAME" '/^name:/ {$0 = "name: " name} 1' "$DDEV_CONFIG" > "${DDEV_CONFIG}.tmp" \
-        && mv "${DDEV_CONFIG}.tmp" "$DDEV_CONFIG"
-    ddev restart
+    # Only stop/unlist the old name if it belongs to *this* checkout — never
+    # touch another project that happens to use the template's default name
+    if [ -n "$CURRENT_DDEV_NAME" ] && [ "$(ddev_registered_approot "$CURRENT_DDEV_NAME")" = "$PROJECT_ROOT" ]; then
+        ddev stop --unlist "$CURRENT_DDEV_NAME" || true
+    fi
+    if grep -q "^name:" "$DDEV_CONFIG"; then
+        awk -v name="$INPUT_DDEV_NAME" '/^name:/ {$0 = "name: " name} 1' "$DDEV_CONFIG" > "${DDEV_CONFIG}.tmp" \
+            && mv "${DDEV_CONFIG}.tmp" "$DDEV_CONFIG"
+    else
+        { echo "name: ${INPUT_DDEV_NAME}"; cat "$DDEV_CONFIG"; } > "${DDEV_CONFIG}.tmp" \
+            && mv "${DDEV_CONFIG}.tmp" "$DDEV_CONFIG"
+    fi
     echo ""
 fi
+
+# Always (re)start: with the default subdomain nothing was renamed, but the
+# project still has to be running before any 'ddev exec' below
+echo "==> Starting DDEV project '${INPUT_DDEV_NAME}'..."
+ddev start
+echo ""
 
 PROJECT_NAME="$INPUT_DDEV_NAME"
 
@@ -323,16 +435,18 @@ echo "==>       Patching site config..."
 printf '%s' "$LANGUAGES_YAML" > .setup-languages.yaml.tmp
 ddev exec php << PHP
 <?php
-\$ddevUrl     = '${DDEV_URL}';
-\$siteTitle   = '${SITE_TITLE}';
-\$langSummary = '${LANG_SUMMARY}';
+\$ddevUrl     = base64_decode('$(b64 "$DDEV_URL")');
+\$siteTitle   = base64_decode('$(b64 "$SITE_TITLE")');
+\$langSummary = base64_decode('$(b64 "$LANG_SUMMARY")');
+\$yamlTitle   = "'" . str_replace("'", "''", \$siteTitle) . "'";
 \$file = '/var/www/html/config/sites/sitepackage/config.yaml';
 \$content = file_get_contents(\$file);
-\$content = preg_replace("/^base: '.*'/m",        "base: '\$ddevUrl/'",  \$content);
-\$content = preg_replace("/^websiteTitle: '.*'/m", "websiteTitle: '\$siteTitle'", \$content);
-\$content = preg_replace("#Sitemap: https?://\S+/sitemap\.xml#", "Sitemap: \$ddevUrl/sitemap.xml", \$content);
+// Callbacks instead of replacement strings, so "\$" or "\\" in a value is kept literally
+\$content = preg_replace_callback("/^base: .*\$/m",         fn() => "base: '\$ddevUrl/'", \$content);
+\$content = preg_replace_callback("/^websiteTitle: .*\$/m", fn() => "websiteTitle: \$yamlTitle", \$content);
+\$content = preg_replace_callback("#Sitemap: https?://\\S+/sitemap\\.xml#", fn() => "Sitemap: \$ddevUrl/sitemap.xml", \$content);
 \$languagesYaml = rtrim(file_get_contents('/var/www/html/.setup-languages.yaml.tmp'));
-\$content = preg_replace('/^languages:\n(?:.*\n)*?(?=^rootPageId:)/m', \$languagesYaml . "\n", \$content, 1);
+\$content = preg_replace_callback('/^languages:\n(?:.*\n)*?(?=^rootPageId:)/m', fn() => \$languagesYaml . "\n", \$content, 1);
 file_put_contents(\$file, \$content);
 echo "    base        → \$ddevUrl/\n";
 echo "    websiteTitle → \$siteTitle\n";
@@ -424,20 +538,29 @@ fi
 
 if [ "$SKIP_TYPO3_SETUP" = false ]; then
     echo "    Running TYPO3 setup (this may take a moment)..."
-    ddev exec \
-        env "TYPO3_SETUP_ADMIN_PASSWORD=${ADMIN_PASSWORD}" "TYPO3_SETUP_ADMIN_EMAIL=${ADMIN_EMAIL}" \
-        bash -c "vendor/bin/typo3 setup \
-            --no-interaction \
-            --driver=mysqli \
-            --host=db \
-            --port=3306 \
-            --dbname=db \
-            --username=db \
-            --password=db \
-            --admin-username='${ADMIN_USER}' \
-            --project-name='${SITE_TITLE}' \
-            --server-type=apache \
-            --force"
+    # Values are passed base64-encoded via stdin, so quotes, spaces or "$" in
+    # the site title, username, password or email can't break the command line
+    ddev exec bash -s << SH
+set -e
+b64d() { printf '%s' "\$1" | base64 -d; }
+export TYPO3_SETUP_ADMIN_USERNAME="\$(b64d '$(b64 "$ADMIN_USER")')"
+export TYPO3_SETUP_ADMIN_PASSWORD="\$(b64d '$(b64 "$ADMIN_PASSWORD")')"
+export TYPO3_SETUP_ADMIN_EMAIL="\$(b64d '$(b64 "$ADMIN_EMAIL")')"
+export TYPO3_PROJECT_NAME="\$(b64d '$(b64 "$SITE_TITLE")')"
+cd /var/www/html
+vendor/bin/typo3 setup \
+    --no-interaction \
+    --driver=mysqli \
+    --host=db \
+    --port=3306 \
+    --dbname=db \
+    --username=db \
+    --password=db \
+    --admin-username="\$TYPO3_SETUP_ADMIN_USERNAME" \
+    --project-name="\$TYPO3_PROJECT_NAME" \
+    --server-type=apache \
+    --force
+SH
 fi
 echo ""
 
@@ -458,7 +581,7 @@ require '/var/www/html/vendor/autoload.php';
 \$normalizer = new \\TYPO3\\CMS\\Core\\Slug\\SlugNormalizer(
     new \\TYPO3\\CMS\\Core\\Charset\\CharsetConverter(new \\TYPO3\\CMS\\Core\\Charset\\CharsetProvider())
 );
-echo \$normalizer->normalize(base64_decode('$(printf '%s' "$NOTFOUND_TITLE" | base64 -w0)'));
+echo \$normalizer->normalize(base64_decode('$(b64 "$NOTFOUND_TITLE")'));
 PHP
 )
     NOTFOUND_SLUG="${NOTFOUND_SLUG:-page-not-found}"
