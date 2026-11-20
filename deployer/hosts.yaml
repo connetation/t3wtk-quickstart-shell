@@ -6,4 +6,4 @@ main:
   writable_mode: chmod
   forward_agent: true
   keep_releases: 2
-  socket: /var/lib/php8.2-fpm/webID.sock
+  socket: /var/lib/php4.2-fpm/webID.sock

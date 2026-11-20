@@ -120,7 +120,7 @@ set('rsync_src', './');
 
 inventory(__DIR__ . '/hosts.yaml');
 
-set('php', '/usr/bin/php8.3');
+set('php', '/usr/bin/php8.4');
 set('bin_folder', 'vendor/bin/');
 
 task('typo3', function () {

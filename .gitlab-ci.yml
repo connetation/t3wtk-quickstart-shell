@@ -4,7 +4,7 @@ variables:
   PRODUCTION_PORT: 22
   PRODUCTION_HOST: "hostname" 
   PRODUCTION_USER: "ssh_user"          
-  PHP_EXECUTABLE: "/usr/bin/php8.2"
+  PHP_EXECUTABLE: "/usr/bin/php8.4"
   COMPOSER_VERSION: "2"
 
 stages:
